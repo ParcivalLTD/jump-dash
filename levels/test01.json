@@ -1,0 +1,15 @@
+{
+  "name": "test01 — warm-up",
+  "notes": "Single hazards, 10+ units apart. At 10 units/s that is a 1.0 Hz jump cadence, half the sustainable human rate. Used as the baseline level for latency runs.",
+  "length": 104.0,
+  "obstacles": [
+    { "type": "spike", "x": 14.0, "y": 0.0 },
+    { "type": "spike", "x": 24.0, "y": 0.0 },
+    { "type": "block", "x": 34.0, "y": 0.0 },
+    { "type": "spike", "x": 44.0, "y": 0.0 },
+    { "type": "spike", "x": 54.0, "y": 0.0 },
+    { "type": "block", "x": 66.0, "y": 0.0 },
+    { "type": "spike", "x": 78.0, "y": 0.0 },
+    { "type": "spike", "x": 90.0, "y": 0.0 }
+  ]
+}

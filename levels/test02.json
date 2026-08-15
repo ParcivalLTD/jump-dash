@@ -1,0 +1,21 @@
+{
+  "name": "test02 — cadence",
+  "notes": "Three bursts with rest between them. Sections A and B space hazards 6.0 units apart (1.67 Hz); section C uses 5.0 units, which at 10 units/s is exactly the 2.0 Hz sustained cadence ceiling documented in the README. Nothing here goes above it.",
+  "length": 100.0,
+  "obstacles": [
+    { "type": "spike", "x": 12.0, "y": 0.0 },
+    { "type": "spike", "x": 18.0, "y": 0.0 },
+    { "type": "block", "x": 24.0, "y": 0.0 },
+
+    { "type": "block", "x": 34.0, "y": 0.0 },
+    { "type": "spike", "x": 40.0, "y": 0.0 },
+    { "type": "spike", "x": 46.0, "y": 0.0 },
+
+    { "type": "spike", "x": 58.0, "y": 0.0 },
+    { "type": "spike", "x": 63.0, "y": 0.0 },
+    { "type": "spike", "x": 68.0, "y": 0.0 },
+
+    { "type": "block", "x": 80.0, "y": 0.0 },
+    { "type": "spike", "x": 88.0, "y": 0.0 }
+  ]
+}

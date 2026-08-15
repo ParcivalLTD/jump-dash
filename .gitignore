@@ -1,0 +1,10 @@
+build/
+out/
+.vs/
+.vscode/
+*.csv
+!clips/**/*.csv
+__pycache__/
+*.pyc
+clips/*.mp4
+clips/*.mov

@@ -1,0 +1,2 @@
+Recorded webcam clips and their ground-truth label sidecars land here in phase 3.
+Video files are gitignored; the JSON label files are not.
