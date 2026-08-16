@@ -40,6 +40,14 @@ void print_usage() {
       "  --exit-after=SECONDS  quit automatically after this long\n"
       "  --help                this text\n"
       "\n"
+      "camera (phase 2; no detectors ship yet, so no jumps are produced):\n"
+      "  --camera              run the camera capture + calibration pipeline\n"
+      "  --camera-index=N      device index (default 0)\n"
+      "  --camera-backend=B    msmf, dshow, v4l2, avfoundation, any\n"
+      "  --camera-size=WxH     capture resolution (default 320x240)\n"
+      "  --camera-fps=F        requested fps; the achieved rate is what gets logged\n"
+      "  --no-fix-exposure     leave auto-exposure and auto-white-balance alone\n"
+      "\n"
       "keys: space = jump, R = restart, F2 = toggle vsync live, Esc = quit\n");
 }
 
@@ -67,6 +75,39 @@ bool parse_args(int argc, char** argv, Options* out, std::string* error) {
       out->exit_after_s = std::atof(rest);
       if (out->exit_after_s <= 0.0) {
         *error = "--exit-after must be > 0";
+        return false;
+      }
+    } else if (std::strcmp(arg, "--camera") == 0) {
+      out->use_camera = true;
+    } else if (std::strcmp(arg, "--no-fix-exposure") == 0) {
+      out->camera.fix_exposure = false;
+    } else if (starts_with(arg, "--camera-index=", &rest)) {
+      out->use_camera = true;
+      out->camera.index = std::atoi(rest);
+    } else if (starts_with(arg, "--camera-backend=", &rest)) {
+      out->use_camera = true;
+      const int backend = camera_backend_from_string(rest);
+      if (backend < 0) {
+        *error = std::string("unknown camera backend: ") + rest;
+        return false;
+      }
+      out->camera.backend = backend;
+    } else if (starts_with(arg, "--camera-size=", &rest)) {
+      out->use_camera = true;
+      const char* sep = std::strchr(rest, 'x');
+      const int w = std::atoi(rest);
+      const int h = sep ? std::atoi(sep + 1) : 0;
+      if (!sep || w <= 0 || h <= 0) {
+        *error = std::string("--camera-size wants WxH, got: ") + rest;
+        return false;
+      }
+      out->camera.width = w;
+      out->camera.height = h;
+    } else if (starts_with(arg, "--camera-fps=", &rest)) {
+      out->use_camera = true;
+      out->camera.fps = std::atof(rest);
+      if (out->camera.fps <= 0.0) {
+        *error = "--camera-fps must be > 0";
         return false;
       }
     } else {
@@ -103,28 +144,63 @@ bool App::init(const Options& options, std::string* error) {
               renderer_.refresh_rate_hz(), renderer_.vsync() ? "ON" : "OFF");
   std::printf("sim        : %.0f Hz fixed timestep (%.3f ms per tick)\n", kSimHz,
               kSimDt * 1000.0f);
-  if (options_.synthetic_hz > 0.0) {
+  if (options_.use_camera) {
+    std::printf("input      : camera + keyboard (space)\n");
+  } else if (options_.synthetic_hz > 0.0) {
     std::printf("input      : synthetic at %.2f Hz + keyboard\n", options_.synthetic_hz);
   } else {
     std::printf("input      : keyboard (space)\n");
   }
   std::printf("telemetry  : %s\n\n", options_.telemetry_path.c_str());
+
+  if (options_.use_camera) {
+    pipeline_ = std::make_unique<InputPipeline>();
+    // Phase 2 ships no detectors, so the pipeline runs capture, calibration, and
+    // robustness with a null detector. Phase 3 passes a real one here.
+    if (!pipeline_->start(options_.camera, telemetry_.get(), nullptr, error)) {
+      return false;
+    }
+    pipeline_->set_vsync(renderer_.vsync());
+    std::printf("\n");
+  }
   return true;
 }
 
-void App::publish_jump(InputSource source, TimePoint t_origin, TimePoint t_decision,
-                       int32_t sdl_queue_age_us) {
-  EventHandle h = telemetry_->begin_event(source, to_ns(t_origin), to_ns(t_decision),
-                                          renderer_.vsync(), sdl_queue_age_us);
+HudStatus App::hud_status() const {
+  if (!pipeline_) return HudStatus::None;
+  switch (pipeline_->state()) {
+    case InputState::Ready: return HudStatus::None;
+    case InputState::Failed: return HudStatus::Failed;
+    case InputState::Paused: return HudStatus::Paused;
+    default: return HudStatus::Calibrating;
+  }
+}
+
+void App::adopt_pending(EventHandle handle) {
   if (pending_.occupied) {
-    // Single-slot mailbox: an unconsumed signal is at most one sim tick old, so
-    // the earlier one wins. The loser stays in the CSV with no sim/present stamps,
-    // which is how the analysis tool sees a dropped signal.
     ++coalesced_signals_;
     return;
   }
   pending_.occupied = true;
-  pending_.handle = h;
+  pending_.handle = handle;
+}
+
+void App::accept_camera_signals() {
+  if (!pipeline_) return;
+  JumpSignal signal;
+  // The mailbox is latest-wins and holds a single slot, so one call drains it.
+  if (pipeline_->poll(&signal)) {
+    adopt_pending(EventHandle{signal.telemetry_seq});
+  }
+}
+
+void App::publish_jump(InputSource source, TimePoint t_origin, TimePoint t_decision,
+                       int32_t sdl_queue_age_us) {
+  // Single-slot mailbox: an unconsumed signal is at most one sim tick old, so the
+  // earlier one wins. The loser stays in the CSV with no sim/present stamps, which
+  // is how the analysis tool sees a dropped signal.
+  adopt_pending(telemetry_->begin_event(source, to_ns(t_origin), to_ns(t_decision),
+                                        renderer_.vsync(), sdl_queue_age_us));
 }
 
 void App::poll_input() {
@@ -157,6 +233,7 @@ void App::poll_input() {
             break;
           case SDLK_F2: {
             bool on = renderer_.set_vsync(!renderer_.vsync());
+            if (pipeline_) pipeline_->set_vsync(on);
             std::printf("[frame %llu] vsync -> %s\n",
                         static_cast<unsigned long long>(frame_index_), on ? "ON" : "OFF");
             std::fflush(stdout);
@@ -192,6 +269,24 @@ void App::pump_synthetic(TimePoint frame_start) {
 void App::step_sim(TimePoint frame_start) {
   const double frame_dt =
       std::chrono::duration<double>(frame_start - prev_frame_start_).count();
+
+  // With the camera active the game only advances while the input side is
+  // healthy. Pausing is the required response to a detector reset: a paused game
+  // is honest, whereas one driven by garbage events is not. The accumulator is
+  // dropped rather than banked so resuming does not fire a burst of catch-up
+  // ticks that teleport the cube through obstacles.
+  if (pipeline_ && !pipeline_->playable()) {
+    accumulator_ = 0.0;
+    ++paused_frames_;
+    // Drop anything already queued rather than banking it. A jump pressed while
+    // the game was paused is not a jump the player meant to make on resume, and
+    // firing it later would be both wrong and a fake latency measurement. The
+    // event stays in the CSV with no sim stamp, which is how a dropped signal is
+    // meant to look.
+    pending_.occupied = false;
+    return;
+  }
+
   accumulator_ += frame_dt;
 
   int steps = 0;
@@ -239,10 +334,21 @@ int App::run() {
     const TimePoint frame_start = now();
 
     poll_input();
+    accept_camera_signals();
     pump_synthetic(frame_start);
     step_sim(frame_start);
 
-    renderer_.draw(sim_, level_, flash_frames_left_ > 0);
+    if (pipeline_) {
+      const InputState state = pipeline_->state();
+      if (state != last_logged_state_) {
+        std::printf("[input] %s -> %s\n", to_string(last_logged_state_),
+                    to_string(state));
+        std::fflush(stdout);
+        last_logged_state_ = state;
+      }
+    }
+
+    renderer_.draw(sim_, level_, flash_frames_left_ > 0, hud_status());
     present_and_stamp();
 
     if (flash_frames_left_ > 0) --flash_frames_left_;
@@ -271,8 +377,22 @@ int App::run() {
     std::printf("%llu signal(s) dropped by the single-slot mailbox\n",
                 static_cast<unsigned long long>(coalesced_signals_));
   }
+  if (pipeline_) {
+    std::printf("%llu frame(s) paused waiting on the input side (%.1f%%)\n",
+                static_cast<unsigned long long>(paused_frames_),
+                frame_index_ ? 100.0 * static_cast<double>(paused_frames_) /
+                                   static_cast<double>(frame_index_)
+                             : 0.0);
+  }
 
   print_frame_stats();
+
+  if (pipeline_) {
+    // Join first: the camera stats are only safe to read once the thread is gone.
+    pipeline_->stop();
+    pipeline_->print_summary();
+  }
+
   telemetry_->print_summary();
 
   if (telemetry_->write_csv(options_.telemetry_path.c_str())) {
@@ -296,6 +416,7 @@ void App::print_frame_stats() const {
 }
 
 void App::shutdown() {
+  if (pipeline_) pipeline_->stop();  // idempotent; run() already stops it normally
   renderer_.shutdown();
   SDL_Quit();
 }

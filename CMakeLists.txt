@@ -25,6 +25,44 @@ endif()
 
 find_package(SDL2 REQUIRED)
 
+# --- OpenCV ----------------------------------------------------------------
+# The official Windows release is a 7-Zip self-extracting .exe, which libarchive
+# (and therefore file(ARCHIVE_EXTRACT)) cannot read, so it is asked to extract
+# itself. It is cached outside the build tree so wiping build/ does not cost
+# another 185 MB download.
+option(JUMPDASH_FETCH_OPENCV "Download a pinned prebuilt OpenCV if none is configured" ON)
+set(JUMPDASH_OPENCV_CACHE "$ENV{LOCALAPPDATA}/jumpdash/opencv"
+    CACHE PATH "Where the downloaded OpenCV is kept between builds")
+
+if(WIN32 AND JUMPDASH_FETCH_OPENCV AND NOT OpenCV_DIR)
+  set(_ocv_root "${JUMPDASH_OPENCV_CACHE}/opencv/build")
+  if(NOT EXISTS "${_ocv_root}/OpenCVConfig.cmake")
+    set(_ocv_exe "${JUMPDASH_OPENCV_CACHE}/opencv-4.13.0-windows.exe")
+    if(NOT EXISTS "${_ocv_exe}")
+      message(STATUS "Downloading OpenCV 4.13.0 (~185 MB, one time)...")
+      file(DOWNLOAD
+        "https://github.com/opencv/opencv/releases/download/4.13.0/opencv-4.13.0-windows.exe"
+        "${_ocv_exe}"
+        EXPECTED_HASH SHA256=f0e98c302464d6860777a7015065e11b9b271b5394e6ba92663f0cf1fc303f2c
+        SHOW_PROGRESS)
+    endif()
+    message(STATUS "Extracting OpenCV to ${JUMPDASH_OPENCV_CACHE}...")
+    execute_process(COMMAND "${_ocv_exe}" "-o${JUMPDASH_OPENCV_CACHE}" -y
+                    RESULT_VARIABLE _ocv_rc)
+    if(NOT _ocv_rc EQUAL 0)
+      message(FATAL_ERROR "OpenCV self-extraction failed (${_ocv_rc})")
+    endif()
+  endif()
+  set(OpenCV_DIR "${_ocv_root}" CACHE PATH "OpenCV build directory" FORCE)
+endif()
+
+# The prebuilt release ships Release and Debug binaries only; make sure
+# RelWithDebInfo picks up the Release ones rather than failing to resolve.
+set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release "")
+set(CMAKE_MAP_IMPORTED_CONFIG_MINSIZEREL Release "")
+
+find_package(OpenCV REQUIRED COMPONENTS core imgproc video videoio)
+
 add_executable(jumpdash
   src/main.cpp
   src/game/app.cpp
@@ -32,11 +70,16 @@ add_executable(jumpdash
   src/game/level.cpp
   src/game/renderer.cpp
   src/game/sim.cpp
+  src/input/calibration.cpp
+  src/input/camera.cpp
+  src/input/input_pipeline.cpp
+  src/input/scene_monitor.cpp
+  src/input/silhouette.cpp
   src/telemetry/telemetry.cpp
 )
 
 target_include_directories(jumpdash PRIVATE src)
-target_link_libraries(jumpdash PRIVATE SDL2::SDL2 SDL2::SDL2main)
+target_link_libraries(jumpdash PRIVATE SDL2::SDL2 SDL2::SDL2main ${OpenCV_LIBS})
 
 if(MSVC)
   target_compile_options(jumpdash PRIVATE /W4 /permissive-)
@@ -53,4 +96,16 @@ if(WIN32 AND TARGET SDL2::SDL2)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:jumpdash>
     VERBATIM)
+endif()
+
+# Same for the OpenCV runtime (a single opencv_world DLL in the prebuilt release).
+if(WIN32)
+  foreach(_ocv_target IN LISTS OpenCV_LIBS)
+    if(TARGET ${_ocv_target})
+      add_custom_command(TARGET jumpdash POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:${_ocv_target}> $<TARGET_FILE_DIR:jumpdash>
+        VERBATIM)
+    endif()
+  endforeach()
 endif()

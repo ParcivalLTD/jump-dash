@@ -9,6 +9,15 @@ namespace jd {
 struct Level;
 class Sim;
 
+// Coloured border shown when the game is not accepting input. Deliberately never
+// white: the flash marker is the only white thing that may appear on screen.
+enum class HudStatus {
+  None,
+  Calibrating,
+  Paused,
+  Failed,
+};
+
 // Thin wrapper over SDL_Renderer. Draws the world, the flash marker, and nothing
 // else — no text, so the build needs no font dependency and nothing but the flash
 // marker is ever pure white on screen.
@@ -24,7 +33,8 @@ class Renderer {
   const std::string& driver() const { return driver_; }
   int refresh_rate_hz() const { return refresh_hz_; }
 
-  void draw(const Sim& sim, const Level& level, bool flash);
+  void draw(const Sim& sim, const Level& level, bool flash,
+            HudStatus status = HudStatus::None);
 
   // Returns after SDL_RenderPresent; the caller timestamps immediately after.
   void present();

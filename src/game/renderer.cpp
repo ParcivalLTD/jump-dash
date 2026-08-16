@@ -77,7 +77,7 @@ bool Renderer::set_vsync(bool on) {
   return vsync_;
 }
 
-void Renderer::draw(const Sim& sim, const Level& level, bool flash) {
+void Renderer::draw(const Sim& sim, const Level& level, bool flash, HudStatus status) {
   const float cam_x = sim.x() - kPlayerScreenUnitsFromLeft;
 
   set_color(renderer_, kBackground);
@@ -101,6 +101,27 @@ void Renderer::draw(const Sim& sim, const Level& level, bool flash) {
   SDL_RenderFillRectF(renderer_, &cube);
   set_color(renderer_, kPlayerEdge);
   SDL_RenderDrawRectF(renderer_, &cube);
+
+  // Status border, when the game is not accepting input. Drawn before the flash
+  // marker so it can never occlude it.
+  if (status != HudStatus::None) {
+    SDL_Color c{0, 0, 0, 255};
+    switch (status) {
+      case HudStatus::Calibrating: c = SDL_Color{240, 176, 56, 255}; break;
+      case HudStatus::Paused: c = SDL_Color{220, 64, 64, 255}; break;
+      case HudStatus::Failed: c = SDL_Color{200, 64, 200, 255}; break;
+      case HudStatus::None: break;
+    }
+    set_color(renderer_, c);
+    constexpr int kBorder = 14;
+    const SDL_Rect edges[4] = {
+        {0, 0, kWindowWidth, kBorder},
+        {0, kWindowHeight - kBorder, kWindowWidth, kBorder},
+        {0, 0, kBorder, kWindowHeight},
+        {kWindowWidth - kBorder, 0, kBorder, kWindowHeight},
+    };
+    SDL_RenderFillRects(renderer_, edges, 4);
+  }
 
   // Flash marker, drawn last so nothing can occlude it. This is the signal the
   // 240fps phone camera keys on, so it must be solid white and unmistakable.
